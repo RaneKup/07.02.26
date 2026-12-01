@@ -1,118 +1,75 @@
-import tensorflow as tf
-import keras
-import matplotlib.pyplot as plt
-import numpy as np
 import os
-import glob
-from PIL import Image
+import tensorflow as tf
+from tensorflow.keras import layers, models
+import matplotlib.pyplot as plt
 
-# ============================================================
-# 1. Путь к локальному датасету
-# ============================================================
-data_root = '.'
+# ==========================================
+# 1. НАСТРОЙКА ПУТЕЙ И ПАРАМЕТРОВ
+# ==========================================
+# Путь к папке с проектом (там, где лежат папки Cat и Dog)
+base_dir = os.path.dirname(os.path.abspath(__file__)) 
 
-assert os.path.isdir(os.path.join(data_root, 'Cat')), \
-    f"Не найдена папка Cat в {os.path.abspath(data_root)}"
-assert os.path.isdir(os.path.join(data_root, 'Dog')), \
-    f"Не найдена папка Dog в {os.path.abspath(data_root)}"
-
-print(f"Данные найдены в: {os.path.abspath(data_root)}")
-
-# ============================================================
-# 2. УДАЛЕНИЕ БИТЫХ И НЕКОРРЕКТНЫХ ИЗОБРАЖЕНИЙ (до загрузки!)
-# ============================================================
-def check_image(fn):
-    """Проверяет, что файл открывается и имеет 1, 3 или 4 канала."""
-    try:
-        with Image.open(fn) as img:
-            img.verify()
-        with Image.open(fn) as img:
-            # Допустимые режимы: L (1 канал), RGB (3), RGBA (4)
-            if img.mode not in ('L', 'RGB', 'RGBA'):
-                return False
-            # Принудительно конвертируем в RGB на всякий случай
-            img.convert('RGB')
-        return True
-    except Exception:
-        return False
-
-def check_image_dir(dir_path, ext='*.jpg'):
-    bad_files = 0
-    total = 0
-    for fn in glob.glob(os.path.join(dir_path, ext)):
-        total += 1
-        if not check_image(fn):
-            print(f"Удалён битый/некорректный файл: {fn}")
-            os.remove(fn)
-            bad_files += 1
-    print(f"В {dir_path}: проверено {total}, удалено {bad_files}")
-
-print("Проверка изображений кошек...")
-check_image_dir(os.path.join(data_root, 'Cat', '*.jpg'))
-print("Проверка изображений собак...")
-check_image_dir(os.path.join(data_root, 'Dog', '*.jpg'))
-
-# ============================================================
-# 3. Загрузка и подготовка данных (после очистки!)
-# ============================================================
-IMG_SIZE = (160, 160)
+# Размер, к которому мы приведем все картинки
+IMG_SIZE = (150, 150) 
 BATCH_SIZE = 32
-SEED = 42
+EPOCHS = 15 # Количество эпох обучения (можно увеличить)
 
-train_ds = keras.utils.image_dataset_from_directory(
-    data_root,
-    validation_split=0.2,
-    subset='training',
-    seed=SEED,
-    image_size=IMG_SIZE,
-    batch_size=BATCH_SIZE,
-    label_mode='binary'
+# ==========================================
+# 2. ЗАГРУЗКА И ПОДГОТОВКА ДАННЫХ
+# ==========================================
+# Используем генератор для масштабирования пикселей (от 0 до 1)
+datagen = tf.keras.preprocessing.image.ImageDataGenerator(
+    rescale=1./255,
+    validation_split=0.2 # 20% фото отдадим на проверку (валидацию)
 )
 
-val_ds = keras.utils.image_dataset_from_directory(
-    data_root,
-    validation_split=0.2,
-    subset='validation',
-    seed=SEED,
-    image_size=IMG_SIZE,
+# Обучающая выборка
+train_generator = datagen.flow_from_directory(
+    base_dir,
+    target_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
-    label_mode='binary'
+    class_mode='binary', # 2 класса: кошка и собака
+    subset='training'
 )
 
-class_names = train_ds.class_names
-print(f"Классы: {class_names}")
+# Проверочная выборка
+val_generator = datagen.flow_from_directory(
+    base_dir,
+    target_size=IMG_SIZE,
+    batch_size=BATCH_SIZE,
+    class_mode='binary',
+    subset='validation'
+)
 
-normalization_layer = tf.keras.layers.Rescaling(1./255)
+print("Классы:", train_generator.class_indices) 
+# Должно вывести: {'Cat': 0, 'Dog': 1} (или наоборот, зависит от алфавита)
 
-train_ds = train_ds.map(lambda x, y: (normalization_layer(x), y),
-                        num_parallel_calls=tf.data.AUTOTUNE)
-train_ds = train_ds.cache().shuffle(1000).prefetch(tf.data.AUTOTUNE)
-
-val_ds = val_ds.map(lambda x, y: (normalization_layer(x), y),
-                    num_parallel_calls=tf.data.AUTOTUNE)
-val_ds = val_ds.cache().prefetch(tf.data.AUTOTUNE)
-
-# ============================================================
-# 4. Создание нейронной сети
-# ============================================================
-model = tf.keras.Sequential([
-    tf.keras.layers.RandomFlip('horizontal'),
-    tf.keras.layers.RandomRotation(0.2),
-    tf.keras.layers.RandomZoom(0.2),
-    tf.keras.layers.Conv2D(32, (3, 3), activation='relu', input_shape=(*IMG_SIZE, 3)),
-    tf.keras.layers.MaxPooling2D(2, 2),
-    tf.keras.layers.Conv2D(64, (3, 3), activation='relu'),
-    tf.keras.layers.MaxPooling2D(2, 2),
-    tf.keras.layers.Conv2D(128, (3, 3), activation='relu'),
-    tf.keras.layers.MaxPooling2D(2, 2),
-    tf.keras.layers.Conv2D(128, (3, 3), activation='relu'),
-    tf.keras.layers.MaxPooling2D(2, 2),
-    tf.keras.layers.Flatten(),
-    tf.keras.layers.Dropout(0.5),
-    tf.keras.layers.Dense(512, activation='relu'),
-    tf.keras.layers.Dense(1, activation='sigmoid')
+# ==========================================
+# 3. СОЗДАНИЕ СВЕРТОЧНОЙ НЕЙРОСЕТИ (CNN)
+# ==========================================
+model = models.Sequential([
+    # Первый сверточный блок
+    layers.Conv2D(32, (3, 3), activation='relu', input_shape=(150, 150, 3)),
+    layers.MaxPooling2D(2, 2),
+    
+    # Второй сверточный блок
+    layers.Conv2D(64, (3, 3), activation='relu'),
+    layers.MaxPooling2D(2, 2),
+    
+    # Третий сверточный блок
+    layers.Conv2D(128, (3, 3), activation='relu'),
+    layers.MaxPooling2D(2, 2),
+    
+    # Превращаем в плоский вектор
+    layers.Flatten(),
+    
+    # Полносвязные слои
+    layers.Dense(512, activation='relu'),
+    layers.Dropout(0.5), # Защита от переобучения
+    layers.Dense(1, activation='sigmoid') # Выход: 0 - Кошка, 1 - Собака
 ])
 
+# Компиляция модели
 model.compile(
     optimizer='adam',
     loss='binary_crossentropy',
@@ -121,42 +78,41 @@ model.compile(
 
 model.summary()
 
-# ============================================================
-# 5. Обучение
-# ============================================================
-EPOCHS = 10
-
+# ==========================================
+# 4. ОБУЧЕНИЕ МОДЕЛИ
+# ==========================================
 history = model.fit(
-    train_ds,
-    validation_data=val_ds,
+    train_generator,
+    validation_data=val_generator,
     epochs=EPOCHS
 )
 
-# ============================================================
-# 6. Оценка на невиданных данных
-# ============================================================
-val_loss, val_acc = model.evaluate(val_ds)
-print(f"\nТочность на валидационных данных: {val_acc:.4f}")
+# Сохраняем обученную модель
+model.save('cat_dog_model.h5')
+print("Модель сохранена как cat_dog_model.h5")
 
-# ============================================================
-# 7. Визуализация предсказаний
-# ============================================================
-for images, labels in val_ds.take(1):
-    predictions = model.predict(images)
-    pred_labels = (predictions > 0.5).astype(int).flatten()
-    true_labels = labels.numpy().flatten().astype(int)
+# ==========================================
+# 5. ГРАФИК ОБУЧЕНИЯ (как у вас на скрине)
+# ==========================================
+acc = history.history['accuracy']
+val_acc = history.history['val_accuracy']
+loss = history.history['loss']
+val_loss = history.history['val_loss']
 
-    plt.figure(figsize=(12, 8))
-    for i in range(min(8, len(images))):
-        plt.subplot(2, 4, i + 1)
-        plt.imshow(images[i].numpy())
-        true_name = class_names[true_labels[i]]
-        pred_name = class_names[pred_labels[i]]
-        color = 'green' if true_labels[i] == pred_labels[i] else 'red'
-        plt.title(f"Истина: {true_name}\nПредсказано: {pred_name}", color=color)
-        plt.axis('off')
-    plt.tight_layout()
-    plt.show()
-    break
+epochs_range = range(len(acc))
 
-print("\nГотово.")
+plt.figure(figsize=(12, 4))
+plt.subplot(1, 2, 1)
+plt.plot(epochs_range, acc, label='Точность на обучении')
+plt.plot(epochs_range, val_acc, label='Точность на проверке')
+plt.legend(loc='lower right')
+plt.title('Точность (Accuracy)')
+
+plt.subplot(1, 2, 2)
+plt.plot(epochs_range, loss, label='Ошибка на обучении')
+plt.plot(epochs_range, val_loss, label='Ошибка на проверке')
+plt.legend(loc='upper right')
+plt.title('Ошибка (Loss)')
+
+plt.savefig('training_history.png') # Сохранит график в папку с проектом
+plt.show()
