@@ -1,118 +1,120 @@
 import os
+import numpy as np
 import tensorflow as tf
-from tensorflow.keras import layers, models
+from tensorflow.keras.preprocessing import image
 import matplotlib.pyplot as plt
 
 # ==========================================
-# 1. НАСТРОЙКА ПУТЕЙ И ПАРАМЕТРОВ
+# 1. ЗАГРУЗКА ОБУЧЕННОЙ МОДЕЛИ
 # ==========================================
-# Путь к папке с проектом (там, где лежат папки Cat и Dog)
-base_dir = os.path.dirname(os.path.abspath(__file__)) 
+MODEL_PATH = 'cat_dog_model.h5'
 
-# Размер, к которому мы приведем все картинки
-IMG_SIZE = (150, 150) 
-BATCH_SIZE = 32
-EPOCHS = 15 # Количество эпох обучения (можно увеличить)
+if not os.path.exists(MODEL_PATH):
+    print(f"❌ Ошибка: Файл модели '{MODEL_PATH}' не найден!")
+    print("Убедитесь, что вы сначала запустили скрипт обучения.")
+    exit()
 
-# ==========================================
-# 2. ЗАГРУЗКА И ПОДГОТОВКА ДАННЫХ
-# ==========================================
-# Используем генератор для масштабирования пикселей (от 0 до 1)
-datagen = tf.keras.preprocessing.image.ImageDataGenerator(
-    rescale=1./255,
-    validation_split=0.2 # 20% фото отдадим на проверку (валидацию)
-)
+print("⏳ Загрузка модели...")
+model = tf.keras.models.load_model(MODEL_PATH)
+print("✅ Модель успешно загружена!")
 
-# Обучающая выборка
-train_generator = datagen.flow_from_directory(
-    base_dir,
-    target_size=IMG_SIZE,
-    batch_size=BATCH_SIZE,
-    class_mode='binary', # 2 класса: кошка и собака
-    subset='training'
-)
-
-# Проверочная выборка
-val_generator = datagen.flow_from_directory(
-    base_dir,
-    target_size=IMG_SIZE,
-    batch_size=BATCH_SIZE,
-    class_mode='binary',
-    subset='validation'
-)
-
-print("Классы:", train_generator.class_indices) 
-# Должно вывести: {'Cat': 0, 'Dog': 1} (или наоборот, зависит от алфавита)
+# Словарь для расшифровки ответов нейросети
+# В Keras при алфавитном порядке папок: Cat = 0, Dog = 1
+class_names = {0: "КОШКА 🐱", 1: "СОБАКА 🐶"}
 
 # ==========================================
-# 3. СОЗДАНИЕ СВЕРТОЧНОЙ НЕЙРОСЕТИ (CNN)
+# 2. ФУНКЦИЯ ДЛЯ ПРОВЕРКИ ОДНОЙ КАРТИНКИ
 # ==========================================
-model = models.Sequential([
-    # Первый сверточный блок
-    layers.Conv2D(32, (3, 3), activation='relu', input_shape=(150, 150, 3)),
-    layers.MaxPooling2D(2, 2),
+def predict_single_image(img_path):
+    if not os.path.exists(img_path):
+        print(f"❌ Файл {img_path} не найден.")
+        return
+
+    # Загружаем и подготавливаем картинку (150х150, как при обучении)
+    img = image.load_img(img_path, target_size=(150, 150))
+    img_array = image.img_to_array(img)
+    img_array = np.expand_dims(img_array, axis=0) # Добавляем размерность батча
+    img_array /= 255.0 # Нормализация (как при обучении)
+
+    # Делаем предсказание
+    prediction = model.predict(img_array)[0][0]
+
+    # Определяем класс
+    if prediction > 0.5:
+        predicted_class = 1
+        confidence = prediction * 100
+    else:
+        predicted_class = 0
+        confidence = (1 - prediction) * 100
+
+    # Выводим результат в консоль
+    print(f"\n🖼️ Анализ фото: {img_path}")
+    print(f"🤖 Вердикт: {class_names[predicted_class]}")
+    print(f"📊 Уверенность сети: {confidence:.2f}%")
+
+    # Показываем картинку с результатом
+    plt.figure(figsize=(5, 5))
+    plt.imshow(img)
+    plt.axis('off')
+    plt.title(f"Это {class_names[predicted_class]} ({confidence:.1f}%)")
+    plt.show()
+
+# ==========================================
+# 3. ФУНКЦИЯ ДЛЯ ПРОВЕРКИ ЦЕЛОЙ ПАПКИ
+# ==========================================
+def evaluate_folder(folder_path, expected_class_index):
+    if not os.path.exists(folder_path):
+        print(f"❌ Папка {folder_path} не найдена.")
+        return
+
+    # Получаем список всех jpg файлов в папке
+    files = [f for f in os.listdir(folder_path) if f.endswith('.jpg') or f.endswith('.png')]
     
-    # Второй сверточный блок
-    layers.Conv2D(64, (3, 3), activation='relu'),
-    layers.MaxPooling2D(2, 2),
-    
-    # Третий сверточный блок
-    layers.Conv2D(128, (3, 3), activation='relu'),
-    layers.MaxPooling2D(2, 2),
-    
-    # Превращаем в плоский вектор
-    layers.Flatten(),
-    
-    # Полносвязные слои
-    layers.Dense(512, activation='relu'),
-    layers.Dropout(0.5), # Защита от переобучения
-    layers.Dense(1, activation='sigmoid') # Выход: 0 - Кошка, 1 - Собака
-])
+    if not files:
+        print(f"В папке {folder_path} нет картинок.")
+        return
 
-# Компиляция модели
-model.compile(
-    optimizer='adam',
-    loss='binary_crossentropy',
-    metrics=['accuracy']
-)
+    correct_count = 0
+    total_count = len(files)
 
-model.summary()
+    print(f"\n🚀 Начинаем массовую проверку папки '{folder_path}' ({total_count} фото)...")
 
-# ==========================================
-# 4. ОБУЧЕНИЕ МОДЕЛИ
-# ==========================================
-history = model.fit(
-    train_generator,
-    validation_data=val_generator,
-    epochs=EPOCHS
-)
+    for file_name in files:
+        img_path = os.path.join(folder_path, file_name)
+        
+        # Подготовка картинки
+        img = image.load_img(img_path, target_size=(150, 150))
+        img_array = image.img_to_array(img)
+        img_array = np.expand_dims(img_array, axis=0)
+        img_array /= 255.0
 
-# Сохраняем обученную модель
-model.save('cat_dog_model.h5')
-print("Модель сохранена как cat_dog_model.h5")
+        # Предсказание
+        prediction = model.predict(img_array, verbose=0)[0][0]
+        predicted_class = 1 if prediction > 0.5 else 0
+
+        if predicted_class == expected_class_index:
+            correct_count += 1
+        else:
+            print(f"  ❌ Ошибка на фото {file_name}: сеть думает, что это {class_names[predicted_class]}")
+
+    # Итоги
+    accuracy = (correct_count / total_count) * 100
+    print(f"\n📈 РЕЗУЛЬТАТ ДЛЯ ПАПКИ '{folder_path}':")
+    print(f"Правильно распознано: {correct_count} из {total_count}")
+    print(f"Точность: {accuracy:.2f}%")
 
 # ==========================================
-# 5. ГРАФИК ОБУЧЕНИЯ (как у вас на скрине)
+# 4. ЗАПУСК ПРОВЕРКИ
 # ==========================================
-acc = history.history['accuracy']
-val_acc = history.history['val_accuracy']
-loss = history.history['loss']
-val_loss = history.history['val_loss']
 
-epochs_range = range(len(acc))
+# --- Режим 1: Проверка одной картинки ---
+# Замените путь на актуальный файл в вашей папке
+test_image_path = 'Cat/0.jpg' # Или 'Dog/1.jpg'
+predict_single_image(test_image_path)
 
-plt.figure(figsize=(12, 4))
-plt.subplot(1, 2, 1)
-plt.plot(epochs_range, acc, label='Точность на обучении')
-plt.plot(epochs_range, val_acc, label='Точность на проверке')
-plt.legend(loc='lower right')
-plt.title('Точность (Accuracy)')
+# --- Режим 2: Проверка всей папки (раскомментируйте, если нужно) ---
+# Проверяем, насколько хорошо сеть распознает кошек (индекс 0)
+# evaluate_folder('Cat', expected_class_index=0)
 
-plt.subplot(1, 2, 2)
-plt.plot(epochs_range, loss, label='Ошибка на обучении')
-plt.plot(epochs_range, val_loss, label='Ошибка на проверке')
-plt.legend(loc='upper right')
-plt.title('Ошибка (Loss)')
-
-plt.savefig('training_history.png') # Сохранит график в папку с проектом
-plt.show()
+# Проверяем, насколько хорошо сеть распознает собак (индекс 1)
+# evaluate_folder('Dog', expected_class_index=1)
