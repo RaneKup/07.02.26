@@ -1,117 +1,163 @@
-import json
-import numpy as np
 import tensorflow as tf
-from tensorflow import keras
-from tensorflow.keras import layers
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler, LabelEncoder
-from sklearn.metrics import classification_report, confusion_matrix
+import keras
 import matplotlib.pyplot as plt
+import numpy as np
+import os
+import glob
+from PIL import Image
 
-# ========== 1. Загрузка данных ==========
-with open('Ирисы фишера.json', 'r', encoding='utf-8-sig') as f:
-    data = json.load(f)
+# ============================================================
+# 1. Путь к локальному датасету
+# ============================================================
+# Структура: <data_root>/Cat/*.jpg  и  <data_root>/Dog/*.jpg
+# При необходимости поменяйте путь под свою архитектуру
+data_root = 'PetImages'
 
-print(f"Всего записей: {len(data)}")
+assert os.path.isdir(os.path.join(data_root, 'Cat')), \
+    f"Не найдена папка Cat в {data_root}"
+assert os.path.isdir(os.path.join(data_root, 'Dog')), \
+    f"Не найдена папка Dog в {data_root}"
 
-# ========== 2. Подготовка признаков и меток ==========
-X = np.array([[
-    float(row['sepal_length']),
-    float(row['sepal_width']),
-    float(row['petal_length']),
-    float(row['petal_width'])
-] for row in data], dtype=np.float32)
+# ============================================================
+# 2. Проверка и удаление битых изображений
+# ============================================================
+def check_image(fn):
+    """Проверяет, открывается ли файл как изображение."""
+    try:
+        im = Image.open(fn)
+        im.verify()
+        return True
+    except (IOError, SyntaxError, Image.DecompressionBombError):
+        return False
 
-y_labels = [row['species'] for row in data]
+def check_image_dir(dir_path):
+    """Удаляет битые изображения из директории."""
+    for fn in glob.glob(dir_path):
+        if not check_image(fn):
+            print(f"Удалён битый файл: {fn}")
+            os.remove(fn)
 
-# Кодируем строковые метки в числа
-label_encoder = LabelEncoder()
-y = label_encoder.fit_transform(y_labels)
-print("Классы:", label_encoder.classes_)
+print("Проверка изображений кошек...")
+check_image_dir(os.path.join(data_root, 'Cat', '*.jpg'))
+print("Проверка изображений собак...")
+check_image_dir(os.path.join(data_root, 'Dog', '*.jpg'))
 
-# Нормализация признаков
-scaler = StandardScaler()
-X = scaler.fit_transform(X).astype(np.float32)
+# ============================================================
+# 3. Загрузка и подготовка данных
+# ============================================================
+IMG_SIZE = (160, 160)
+BATCH_SIZE = 32
+SEED = 42
 
-# Разделение на train/test
-X_train, X_test, y_train, y_test = train_test_split(
-    X, y, test_size=0.2, random_state=42, stratify=y
+# Обучающая выборка (80%)
+train_ds = keras.utils.image_dataset_from_directory(
+    data_root,
+    validation_split=0.2,
+    subset='training',
+    seed=SEED,
+    image_size=IMG_SIZE,
+    batch_size=BATCH_SIZE,
+    label_mode='binary'  # 0 — Cat, 1 — Dog
 )
 
-print(f"Train: {X_train.shape}, Test: {X_test.shape}")
+# Валидационная выборка (20%)
+val_ds = keras.utils.image_dataset_from_directory(
+    data_root,
+    validation_split=0.2,
+    subset='validation',
+    seed=SEED,
+    image_size=IMG_SIZE,
+    batch_size=BATCH_SIZE,
+    label_mode='binary'
+)
 
-# ========== 3. Построение модели ==========
-model = keras.Sequential([
-    layers.Input(shape=(4,)),
-    layers.Dense(16, activation='relu'),
-    layers.Dropout(0.2),
-    layers.Dense(8, activation='relu'),
-    layers.Dense(3, activation='softmax')  # 3 класса
+class_names = train_ds.class_names
+print(f"Классы: {class_names}")  # Ожидается: ['Cat', 'Dog']
+
+# Нормализация и кэширование
+normalization_layer = tf.keras.layers.Rescaling(1./255)
+
+train_ds = train_ds.map(lambda x, y: (normalization_layer(x), y),
+                        num_parallel_calls=tf.data.AUTOTUNE)
+train_ds = train_ds.cache().shuffle(1000).prefetch(tf.data.AUTOTUNE)
+
+val_ds = val_ds.map(lambda x, y: (normalization_layer(x), y),
+                    num_parallel_calls=tf.data.AUTOTUNE)
+val_ds = val_ds.cache().prefetch(tf.data.AUTOTUNE)
+
+# ============================================================
+# 4. Создание нейронной сети
+# ============================================================
+model = tf.keras.Sequential([
+    # Аугментация данных
+    tf.keras.layers.RandomFlip('horizontal'),
+    tf.keras.layers.RandomRotation(0.2),
+    tf.keras.layers.RandomZoom(0.2),
+
+    # Свёрточные слои
+    tf.keras.layers.Conv2D(32, (3, 3), activation='relu', input_shape=(*IMG_SIZE, 3)),
+    tf.keras.layers.MaxPooling2D(2, 2),
+
+    tf.keras.layers.Conv2D(64, (3, 3), activation='relu'),
+    tf.keras.layers.MaxPooling2D(2, 2),
+
+    tf.keras.layers.Conv2D(128, (3, 3), activation='relu'),
+    tf.keras.layers.MaxPooling2D(2, 2),
+
+    tf.keras.layers.Conv2D(128, (3, 3), activation='relu'),
+    tf.keras.layers.MaxPooling2D(2, 2),
+
+    # Полносвязная часть
+    tf.keras.layers.Flatten(),
+    tf.keras.layers.Dropout(0.5),
+    tf.keras.layers.Dense(512, activation='relu'),
+    tf.keras.layers.Dense(1, activation='sigmoid')
 ])
 
 model.compile(
-    optimizer=keras.optimizers.Adam(learning_rate=0.01),
-    loss='sparse_categorical_crossentropy',
+    optimizer='adam',
+    loss='binary_crossentropy',
     metrics=['accuracy']
 )
 
 model.summary()
 
-# ========== 4. Обучение ==========
-early_stop = keras.callbacks.EarlyStopping(
-    monitor='val_loss', patience=20, restore_best_weights=True
-)
+# ============================================================
+# 5. Обучение
+# ============================================================
+EPOCHS = 10
 
 history = model.fit(
-    X_train, y_train,
-    epochs=200,
-    batch_size=16,
-    validation_split=0.2,
-    callbacks=[early_stop],
-    verbose=1
+    train_ds,
+    validation_data=val_ds,
+    epochs=EPOCHS
 )
 
-# ========== 5. Оценка ==========
-test_loss, test_acc = model.evaluate(X_test, y_test, verbose=0)
-print(f"\nТочность на тесте: {test_acc:.4f}")
+# ============================================================
+# 6. Оценка на невиданных данных
+# ============================================================
+val_loss, val_acc = model.evaluate(val_ds)
+print(f"\nТочность на валидационных данных: {val_acc:.4f}")
 
-y_pred = np.argmax(model.predict(X_test), axis=1)
-print("\nОтчёт по классам:")
-print(classification_report(y_test, y_pred, target_names=label_encoder.classes_))
+# ============================================================
+# 7. Визуализация предсказаний
+# ============================================================
+for images, labels in val_ds.take(1):
+    predictions = model.predict(images)
+    pred_labels = (predictions > 0.5).astype(int).flatten()
+    true_labels = labels.numpy().flatten().astype(int)
 
-print("Матрица ошибок:")
-print(confusion_matrix(y_test, y_pred))
+    plt.figure(figsize=(12, 8))
+    for i in range(min(8, len(images))):
+        plt.subplot(2, 4, i + 1)
+        plt.imshow(images[i].numpy())
+        true_name = class_names[true_labels[i]]
+        pred_name = class_names[pred_labels[i]]
+        color = 'green' if true_labels[i] == pred_labels[i] else 'red'
+        plt.title(f"Истина: {true_name}\nПредсказано: {pred_name}", color=color)
+        plt.axis('off')
+    plt.tight_layout()
+    plt.show()
+    break
 
-# ========== 6. Графики обучения ==========
-fig, axes = plt.subplots(1, 2, figsize=(12, 4))
-
-axes[0].plot(history.history['loss'], label='train')
-axes[0].plot(history.history['val_loss'], label='val')
-axes[0].set_title('Loss')
-axes[0].set_xlabel('Эпоха')
-axes[0].legend()
-
-axes[1].plot(history.history['accuracy'], label='train')
-axes[1].plot(history.history['val_accuracy'], label='val')
-axes[1].set_title('Accuracy')
-axes[1].set_xlabel('Эпоха')
-axes[1].legend()
-
-plt.tight_layout()
-plt.savefig('training_history.png', dpi=100)
-plt.show()
-
-# ========== 7. Пример предсказания ==========
-def predict_iris(sepal_length, sepal_width, petal_length, petal_width):
-    """Предсказание вида ириса по 4 признакам."""
-    sample = np.array([[sepal_length, sepal_width, petal_length, petal_width]],
-                      dtype=np.float32)
-    sample = scaler.transform(sample).astype(np.float32)
-    probs = model.predict(sample, verbose=0)[0]
-    idx = np.argmax(probs)
-    species = label_encoder.inverse_transform([idx])[0]
-    return species, dict(zip(label_encoder.classes_, probs.round(4)))
-
-species, probs = predict_iris(5.1, 3.5, 1.4, 0.2)
-print(f"\nПример: [5.1, 3.5, 1.4, 0.2] → {species}")
-print(f"Вероятности: {probs}")
+print("\nГотово.")
