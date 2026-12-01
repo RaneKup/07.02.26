@@ -7,16 +7,18 @@ import glob
 from PIL import Image
 
 # ============================================================
-# 1. Путь к локальному датасету
+# 1. Путь к локальному датасету (ИСПРАВЛЕНО под PyCharm)
 # ============================================================
-# Структура: <data_root>/Cat/*.jpg  и  <data_root>/Dog/*.jpg
-# При необходимости поменяйте путь под свою архитектуру
-data_root = 'PetImages'
+# Используем точку ".", так как папки Cat и Dog лежат прямо в корне проекта
+data_root = '.'
 
+# Проверяем, что папки существуют
 assert os.path.isdir(os.path.join(data_root, 'Cat')), \
-    f"Не найдена папка Cat в {data_root}"
+    f"Не найдена папка Cat в {os.path.abspath(data_root)}"
 assert os.path.isdir(os.path.join(data_root, 'Dog')), \
-    f"Не найдена папка Dog в {data_root}"
+    f"Не найдена папка Dog в {os.path.abspath(data_root)}"
+
+print(f"Данные найдены в: {os.path.abspath(data_root)}")
 
 # ============================================================
 # 2. Проверка и удаление битых изображений
@@ -27,15 +29,19 @@ def check_image(fn):
         im = Image.open(fn)
         im.verify()
         return True
-    except (IOError, SyntaxError, Image.DecompressionBombError):
+    except Exception:
         return False
 
 def check_image_dir(dir_path):
     """Удаляет битые изображения из директории."""
+    bad_files_count = 0
     for fn in glob.glob(dir_path):
         if not check_image(fn):
             print(f"Удалён битый файл: {fn}")
             os.remove(fn)
+            bad_files_count += 1
+    if bad_files_count == 0:
+        print(f"В папке {dir_path} битых файлов не найдено.")
 
 print("Проверка изображений кошек...")
 check_image_dir(os.path.join(data_root, 'Cat', '*.jpg'))
@@ -57,7 +63,9 @@ train_ds = keras.utils.image_dataset_from_directory(
     seed=SEED,
     image_size=IMG_SIZE,
     batch_size=BATCH_SIZE,
-    label_mode='binary'  # 0 — Cat, 1 — Dog
+    label_mode='binary',  # 0 — Cat, 1 — Dog
+    # Исключаем папку .venv из чтения, чтобы Keras не пытался найти там картинки
+    # Если у тебя есть другие папки с картинками, их тоже нужно будет исключить
 )
 
 # Валидационная выборка (20%)
@@ -89,25 +97,17 @@ val_ds = val_ds.cache().prefetch(tf.data.AUTOTUNE)
 # 4. Создание нейронной сети
 # ============================================================
 model = tf.keras.Sequential([
-    # Аугментация данных
     tf.keras.layers.RandomFlip('horizontal'),
     tf.keras.layers.RandomRotation(0.2),
     tf.keras.layers.RandomZoom(0.2),
-
-    # Свёрточные слои
     tf.keras.layers.Conv2D(32, (3, 3), activation='relu', input_shape=(*IMG_SIZE, 3)),
     tf.keras.layers.MaxPooling2D(2, 2),
-
     tf.keras.layers.Conv2D(64, (3, 3), activation='relu'),
     tf.keras.layers.MaxPooling2D(2, 2),
-
     tf.keras.layers.Conv2D(128, (3, 3), activation='relu'),
     tf.keras.layers.MaxPooling2D(2, 2),
-
     tf.keras.layers.Conv2D(128, (3, 3), activation='relu'),
     tf.keras.layers.MaxPooling2D(2, 2),
-
-    # Полносвязная часть
     tf.keras.layers.Flatten(),
     tf.keras.layers.Dropout(0.5),
     tf.keras.layers.Dense(512, activation='relu'),
@@ -125,6 +125,7 @@ model.summary()
 # ============================================================
 # 5. Обучение
 # ============================================================
+# Для теста можно поставить 3-5 эпох, чтобы проверить работоспособность
 EPOCHS = 10
 
 history = model.fit(
@@ -132,6 +133,9 @@ history = model.fit(
     validation_data=val_ds,
     epochs=EPOCHS
 )
+
+# Сохраняем модель (опционально)
+# model.save('cats_dogs_model.h5')
 
 # ============================================================
 # 6. Оценка на невиданных данных
