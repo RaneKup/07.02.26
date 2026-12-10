@@ -1,120 +1,300 @@
-import os
-import numpy as np
-import tensorflow as tf
-from tensorflow.keras.preprocessing import image
-import matplotlib.pyplot as plt
+import torch
+import torch.nn as nn
+import torch.optim as optim
 
-# ==========================================
-# 1. ЗАГРУЗКА ОБУЧЕННОЙ МОДЕЛИ
-# ==========================================
-MODEL_PATH = 'cat_dog_model.h5'
+from torch.utils.data import DataLoader
+from torchvision import datasets, transforms
 
-if not os.path.exists(MODEL_PATH):
-    print(f"❌ Ошибка: Файл модели '{MODEL_PATH}' не найден!")
-    print("Убедитесь, что вы сначала запустили скрипт обучения.")
-    exit()
 
-print("⏳ Загрузка модели...")
-model = tf.keras.models.load_model(MODEL_PATH)
-print("✅ Модель успешно загружена!")
+# Архитектура нейронной сети
+class DigitCNN(nn.Module):
 
-# Словарь для расшифровки ответов нейросети
-# В Keras при алфавитном порядке папок: Cat = 0, Dog = 1
-class_names = {0: "КОШКА 🐱", 1: "СОБАКА 🐶"}
+    def __init__(self):
+        super(DigitCNN, self).__init__()
 
-# ==========================================
-# 2. ФУНКЦИЯ ДЛЯ ПРОВЕРКИ ОДНОЙ КАРТИНКИ
-# ==========================================
-def predict_single_image(img_path):
-    if not os.path.exists(img_path):
-        print(f"❌ Файл {img_path} не найден.")
-        return
+        self.conv_layers = nn.Sequential(
+            nn.Conv2d(1, 32, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
 
-    # Загружаем и подготавливаем картинку (150х150, как при обучении)
-    img = image.load_img(img_path, target_size=(150, 150))
-    img_array = image.img_to_array(img)
-    img_array = np.expand_dims(img_array, axis=0) # Добавляем размерность батча
-    img_array /= 255.0 # Нормализация (как при обучении)
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2)
+        )
 
-    # Делаем предсказание
-    prediction = model.predict(img_array)[0][0]
+        self.fc_layers = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(64 * 7 * 7, 128),
+            nn.ReLU(),
+            nn.Dropout(0.25),
+            nn.Linear(128, 10)
+        )
 
-    # Определяем класс
-    if prediction > 0.5:
-        predicted_class = 1
-        confidence = prediction * 100
-    else:
-        predicted_class = 0
-        confidence = (1 - prediction) * 100
+    def forward(self, x):
+        x = self.conv_layers(x)
+        x = self.fc_layers(x)
+        return x
 
-    # Выводим результат в консоль
-    print(f"\n🖼️ Анализ фото: {img_path}")
-    print(f"🤖 Вердикт: {class_names[predicted_class]}")
-    print(f"📊 Уверенность сети: {confidence:.2f}%")
 
-    # Показываем картинку с результатом
-    plt.figure(figsize=(5, 5))
-    plt.imshow(img)
-    plt.axis('off')
-    plt.title(f"Это {class_names[predicted_class]} ({confidence:.1f}%)")
-    plt.show()
+# Устройство
+device = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
+)
 
-# ==========================================
-# 3. ФУНКЦИЯ ДЛЯ ПРОВЕРКИ ЦЕЛОЙ ПАПКИ
-# ==========================================
-def evaluate_folder(folder_path, expected_class_index):
-    if not os.path.exists(folder_path):
-        print(f"❌ Папка {folder_path} не найдена.")
-        return
+print("Устройство:", device)
 
-    # Получаем список всех jpg файлов в папке
-    files = [f for f in os.listdir(folder_path) if f.endswith('.jpg') or f.endswith('.png')]
-    
-    if not files:
-        print(f"В папке {folder_path} нет картинок.")
-        return
 
-    correct_count = 0
-    total_count = len(files)
+# Подготовка данных
+transform = transforms.Compose([
+    transforms.ToTensor(),
+    transforms.Normalize((0.1307,), (0.3081,))
+])
 
-    print(f"\n🚀 Начинаем массовую проверку папки '{folder_path}' ({total_count} фото)...")
 
-    for file_name in files:
-        img_path = os.path.join(folder_path, file_name)
-        
-        # Подготовка картинки
-        img = image.load_img(img_path, target_size=(150, 150))
-        img_array = image.img_to_array(img)
-        img_array = np.expand_dims(img_array, axis=0)
-        img_array /= 255.0
+# Загрузка MNIST
+train_dataset = datasets.MNIST(
+    root="./data",
+    train=True,
+    download=True,
+    transform=transform
+)
 
-        # Предсказание
-        prediction = model.predict(img_array, verbose=0)[0][0]
-        predicted_class = 1 if prediction > 0.5 else 0
+test_dataset = datasets.MNIST(
+    root="./data",
+    train=False,
+    download=True,
+    transform=transform
+)
 
-        if predicted_class == expected_class_index:
-            correct_count += 1
-        else:
-            print(f"  ❌ Ошибка на фото {file_name}: сеть думает, что это {class_names[predicted_class]}")
 
-    # Итоги
-    accuracy = (correct_count / total_count) * 100
-    print(f"\n📈 РЕЗУЛЬТАТ ДЛЯ ПАПКИ '{folder_path}':")
-    print(f"Правильно распознано: {correct_count} из {total_count}")
-    print(f"Точность: {accuracy:.2f}%")
+train_loader = DataLoader(
+    train_dataset,
+    batch_size=64,
+    shuffle=True
+)
 
-# ==========================================
-# 4. ЗАПУСК ПРОВЕРКИ
-# ==========================================
+test_loader = DataLoader(
+    test_dataset,
+    batch_size=1000,
+    shuffle=False
+)
 
-# --- Режим 1: Проверка одной картинки ---
-# Замените путь на актуальный файл в вашей папке
-test_image_path = 'Cat/0.jpg' # Или 'Dog/1.jpg'
-predict_single_image(test_image_path)
 
-# --- Режим 2: Проверка всей папки (раскомментируйте, если нужно) ---
-# Проверяем, насколько хорошо сеть распознает кошек (индекс 0)
-# evaluate_folder('Cat', expected_class_index=0)
+# Создание модели
+model = DigitCNN().to(device)
 
-# Проверяем, насколько хорошо сеть распознает собак (индекс 1)
-# evaluate_folder('Dog', expected_class_index=1)
+criterion = nn.CrossEntropyLoss()
+
+optimizer = optim.Adam(
+    model.parameters(),
+    lr=0.001
+)
+
+
+# Обучение
+epochs = 5
+
+for epoch in range(epochs):
+
+    model.train()
+    running_loss = 0
+
+    for images, labels in train_loader:
+
+        images = images.to(device)
+        labels = labels.to(device)
+
+        optimizer.zero_grad()
+
+        outputs = model(images)
+
+        loss = criterion(outputs, labels)
+
+        loss.backward()
+
+        optimizer.step()
+
+        running_loss += loss.item()
+
+    print(
+        f"Эпоха {epoch + 1}/{epochs}, "
+        f"Ошибка: {running_loss / len(train_loader):.4f}"
+    )
+
+
+# Тестирование
+model.eval()
+
+correct = 0
+total = 0
+
+with torch.no_grad():
+
+    for images, labels in test_loader:
+
+        images = images.to(device)
+        labels = labels.to(device)
+
+        outputs = model(images)
+
+        predictions = outputs.argmax(dim=1)
+
+        total += labels.size(0)
+
+        correct += (predictions == labels).sum().item()
+
+
+accuracy = 100 * correct / total
+
+print(f"Точность модели: {accuracy:.2f}%")
+
+
+# Сохранение модели
+torch.save(model.state_dict(), "digit_model.pth")
+
+print("Модель сохранена!")
+
+
+
+
+
+
+
+
+
+
+
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from PIL import Image, ImageOps
+from torchvision import transforms
+
+
+# Архитектура нейронной сети
+class DigitCNN(nn.Module):
+
+    def __init__(self):
+        super(DigitCNN, self).__init__()
+
+        self.conv_layers = nn.Sequential(
+            nn.Conv2d(1, 32, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2),
+
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.ReLU(),
+            nn.MaxPool2d(2)
+        )
+
+        self.fc_layers = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(64 * 7 * 7, 128),
+            nn.ReLU(),
+            nn.Dropout(0.25),
+            nn.Linear(128, 10)
+        )
+
+    def forward(self, x):
+        x = self.conv_layers(x)
+        x = self.fc_layers(x)
+        return x
+
+
+# Устройство
+device = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
+)
+
+
+# Загрузка модели
+model = DigitCNN().to(device)
+
+model.load_state_dict(
+    torch.load(
+        "digit_model.pth",
+        map_location=device,
+        weights_only=True
+    )
+)
+
+model.eval()
+
+
+# Обработка изображения
+def preprocess_image(image_path):
+
+    image = Image.open(image_path).convert("L")
+
+    image = ImageOps.autocontrast(image)
+
+    # Инверсия белого фона
+    if image.resize((1, 1)).getpixel((0, 0)) > 127:
+        image = ImageOps.invert(image)
+
+    # Поиск цифры
+    mask = image.point(
+        lambda p: 255 if p > 30 else 0
+    )
+
+    bbox = mask.getbbox()
+
+    if bbox is None:
+        raise ValueError("Цифра не найдена!")
+
+    image = image.crop(bbox)
+
+    # Изменение размера
+    image.thumbnail((20, 20))
+
+    canvas = Image.new("L", (28, 28), 0)
+
+    x = (28 - image.width) // 2
+    y = (28 - image.height) // 2
+
+    canvas.paste(image, (x, y))
+
+    transform = transforms.Compose([
+        transforms.ToTensor(),
+        transforms.Normalize((0.1307,), (0.3081,))
+    ])
+
+    tensor = transform(canvas)
+
+    return tensor.unsqueeze(0)
+
+
+# Распознавание цифры
+def predict_digit(image_path):
+
+    image = preprocess_image(image_path).to(device)
+
+    with torch.no_grad():
+
+        output = model(image)
+
+        probabilities = F.softmax(output, dim=1)
+
+        confidence, prediction = probabilities.max(dim=1)
+
+    digit = prediction.item()
+
+    probability = confidence.item() * 100
+
+    print("Распознанная цифра:", digit)
+
+    print(
+        f"Вероятность: {probability:.2f}%"
+    )
+
+    print("\nВероятности всех классов:")
+
+    for i, p in enumerate(probabilities[0]):
+
+        print(f"Цифра {i}: {p.item() * 100:.2f}%")
+
+
+# Пример использования
+predict_digit("my_digit.png")
